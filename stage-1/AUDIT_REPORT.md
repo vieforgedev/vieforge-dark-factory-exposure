@@ -1,17 +1,18 @@
 # Exposure Stage 1 — Benchmark
 
-world_1 quarters (seeds 1..5) played against the stage-1 service. Loss is the 
-quarter's total (§11): a lower loss than the §14 starting policy scores into the 
-graded held quarters.
+world_1 quarters (seeds 1..5, default sizes) played against the optimized planner and 
+the spec-14 starting policy. `score` is `held.quarter_score` (share of the way from the 
+reference loss toward none).
 
-| seed | loss | slowest (s) | calls |
-|---|---|---|---|
-| 1 | 642717 | 0.011 | 1061 |
-| 2 | 640179 | 0.073 | 1177 |
-| 3 | 571439 | 0.01 | 1080 |
-| 4 | 593510 | 0.044 | 1104 |
-| 5 | 865237 | 0.012 | 1120 |
+| seed | loss | reference | score | max plan latency (s) |
+|---|---|---|---|---|
+| 1 | 44708532 | 73003740 | 38.8 | 0.044 |
+| 2 | 40708948 | 72565301 | 43.9 | 0.051 |
+| 3 | 41576546 | 80355270 | 48.3 | 0.038 |
+| 4 | 38825399 | 66550060 | 41.7 | 0.049 |
+| 5 | 32975502 | 70641159 | 53.3 | 0.053 |
 
-**mean loss**: 662616.4
-**slowest request**: 0.073 s
+**mean loss**: 39758985.4
+**mean score**: 45.2
+**slowest plan**: 0.053 s
 

@@ -8,6 +8,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))
 
 
+@functools.lru_cache(maxsize=None)
 def parse_version(text):
     if not isinstance(text, str):
         raise ValueError(f"not a version: {text!r}")
@@ -45,6 +46,38 @@ def outside_all_ranges(v, ranges):
         lo = r.get("introduced")
         hi = r.get("fixed")
         if (lo is None or at >= parse_version(lo)) and (hi is None or at < parse_version(hi)):
+            return False
+    return True
+
+
+_ranges_cache = {}
+
+
+def parse_ranges(ranges):
+    key = tuple((r.get("introduced"), r.get("fixed")) for r in ranges)
+    cached = _ranges_cache.get(key)
+    if cached is not None:
+        return cached
+    out = []
+    for r in ranges:
+        lo = parse_version(r["introduced"]) if r.get("introduced") is not None else None
+        hi = parse_version(r["fixed"]) if r.get("fixed") is not None else None
+        out.append((lo, hi))
+    result = tuple(out)
+    _ranges_cache[key] = result
+    return result
+
+
+def inside_parsed(at, parsed):
+    for lo, hi in parsed:
+        if (lo is None or at >= lo) and (hi is None or at < hi):
+            return True
+    return False
+
+
+def outside_parsed(at, parsed):
+    for lo, hi in parsed:
+        if (lo is None or at >= lo) and (hi is None or at < hi):
             return False
     return True
 

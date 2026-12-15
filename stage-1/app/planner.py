@@ -1,4 +1,8 @@
-from app.versions import parse_version, version_older, inside, outside_all_ranges
+import os
+from app.versions import (
+    parse_version, version_older, inside, outside_all_ranges,
+    inside_parsed, outside_parsed, parse_ranges,
+)
 
 
 def _weight_fn(domain, criticality, severity, exploited_day, day, fix_by_day):
@@ -11,91 +15,19 @@ def _days_until_next_window(windows, current_day):
     dow = current_day % 7
     sorted_windows = sorted(windows)
     for w in sorted_windows:
-        if w >= dow:
+        if w > dow:
             return w - dow
     return 7 - dow + sorted_windows[0]
 
 
-def _horizon_value(domain, dep_id, pkg, v, open_exposures_on_pair, candidate_exposures, day, windows):
-    H = _days_until_next_window(windows, day)
-    crit = domain._criticality_at(dep_id, day)
-    advisories = domain._advisories
-    by_pkg = domain._by_package_advisories
-
-    total_value = 0
-
-    for exp in open_exposures_on_pair:
-        aid = exp.advisory_id
-        adv = advisories.get(aid)
-        if adv is None:
-            continue
-        ranges = adv["ranges"]
-        if not inside(exp.version, ranges):
-            continue
-        if outside_all_ranges(v, ranges):
-            close_value = 0
-            for k in range(H):
-                future_day = day + k
-                w = _weight_fn(domain, crit, adv["severity"], adv.get("exploited_day"), future_day, exp.fix_by)
-                close_value += w
-            total_value += close_value
-
-    for aid in by_pkg.get(pkg, []):
-        adv = advisories.get(aid)
-        if adv is None:
-            continue
-        ranges = adv["ranges"]
-        current_ver = None
-        for e in open_exposures_on_pair:
-            if e.advisory_id == aid:
-                current_ver = e.version
-                break
-        if current_ver is None:
-            scans = domain._scans.get(dep_id, [])
-            if scans:
-                running = max(scans, key=lambda s: s[0])[2]
-                current_ver = running.get(pkg)
-        if current_ver is None:
-            continue
-        currently_inside = inside(current_ver, ranges)
-        would_be_inside = inside(v, ranges)
-        if not currently_inside and would_be_inside:
-            severity = adv["severity"]
-            future_fix_by = day + 7 if severity >= 90 else (day + 30 if severity >= 70 else (day + 90 if severity >= 40 else day + 180))
-            open_cost = 0
-            for k in range(H):
-                future_day = day + k
-                w = _weight_fn(domain, crit, severity, adv.get("exploited_day"), future_day, future_fix_by)
-                likelihood = adv.get("likelihood", 0)
-                if likelihood > 0 and adv.get("exploited_day") is None:
-                    expected_exploit = (likelihood / 1000.0) * 9 * crit * severity
-                    for kk in range(k, H):
-                        fd = day + kk
-                        if fd > future_fix_by:
-                            expected_exploit *= 5
-                        break
-                    w += int(expected_exploit)
-                open_cost += w
-            total_value -= open_cost
-
-    return total_value
-
-
 def _reference_policy(domain, day, slots):
-    windows_at = {}
-    for dep_id in domain._deployments:
-        windows_at[dep_id] = domain._windows_at(dep_id, day)
+    """The spec-14 starting policy: rank open exposures by weight, close with the oldest
+    released newer version outside the advisory's ranges. One upgrade per (dep, package)."""
+    from app.domain import Exposure
 
-    exposures = []
-    for key, exp in domain._exposures.items():
-        if isinstance(exp, dict):
-            continue
-        if not isinstance(exp, type):
-            continue
     all_exposures = []
     for key, exp in domain._exposures.items():
         if isinstance(exp, dict):
-            from app.domain import Exposure
             e = Exposure(
                 deployment_id=exp["deployment_id"], advisory_id=exp["advisory_id"],
                 package=exp["package"], version=exp["version"],
@@ -111,7 +43,7 @@ def _reference_policy(domain, day, slots):
     weighted = []
     for e in all_exposures:
         dep_id = e.deployment_id
-        if day % 7 not in windows_at.get(dep_id, []):
+        if day % 7 not in domain._windows_at(dep_id, day):
             continue
         crit = domain._criticality_at(dep_id, day)
         adv = domain._advisories.get(e.advisory_id)
@@ -129,13 +61,9 @@ def _reference_policy(domain, day, slots):
         if pair in done:
             continue
         closes = None
+        adv = domain._advisories.get(e.advisory_id)
         for v in domain._releases.get(e.package, []):
-            if version_older(v, e.version):
-                continue
-            if not version_older(e.version, v):
-                continue
-            adv = domain._advisories.get(e.advisory_id)
-            if adv and outside_all_ranges(v, adv["ranges"]):
+            if version_older(e.version, v) and adv and outside_all_ranges(v, adv["ranges"]):
                 closes = v
                 break
         if closes is not None:
@@ -147,115 +75,132 @@ def _reference_policy(domain, day, slots):
     return upgrades
 
 
-def make_plan(domain, day, slots):
-    windows_at = {}
-    for dep_id in domain._deployments:
-        windows_at[dep_id] = domain._windows_at(day, dep_id)
+def _optimized_plan(domain, day, slots):
+    from app.domain import Exposure
 
-    releases = domain._releases
     advisories = domain._advisories
     by_pkg = domain._by_package_advisories
+    releases = domain._releases
 
     open_by_pair = {}
     for key, exp in domain._exposures.items():
         if isinstance(exp, dict):
-            from app.domain import Exposure
             e = Exposure(
                 deployment_id=exp["deployment_id"], advisory_id=exp["advisory_id"],
                 package=exp["package"], version=exp["version"],
                 opened_day=exp["opened_day"], fix_by_day=exp["fix_by"],
             )
-            adv = domain._advisories.get(e.advisory_id)
+            adv = advisories.get(e.advisory_id)
             if adv and adv.get("exploited_day") is not None:
                 e.exploited = True
             domain._exposures[key] = e
             exp = e
-        pair = (exp.deployment_id, exp.package)
-        open_by_pair.setdefault(pair, []).append(exp)
+        open_by_pair.setdefault((exp.deployment_id, exp.package), []).append(exp)
 
-    def best_upgrades_by_strategy(strategy):
-        result = []
-        done = set()
-        remaining_slots = slots
-        scored = []
+    windows = {dep_id: domain._windows_at(dep_id, day) for dep_id in domain._deployments}
+    crits = {dep_id: domain._criticality_at(dep_id, day) for dep_id in domain._deployments}
 
-        for (dep_id, pkg), open_exps in open_by_pair.items():
-            if day % 7 not in windows_at.get(dep_id, []):
+    scored = []
+    for (dep_id, pkg), open_exps in open_by_pair.items():
+        ws = windows.get(dep_id, [])
+        if day % 7 not in ws:
+            continue
+        running = domain._current_packages(dep_id).get(pkg)
+        if running is None:
+            continue
+        pkg_releases = releases.get(pkg, [])
+        candidates = [v for v in pkg_releases if version_older(running, v)]
+        if not candidates:
+            continue
+
+        crit = crits.get(dep_id, 3)
+        H = _days_until_next_window(ws, day)
+        running_t = parse_version(running)
+
+        open_info = {}
+        for e in open_exps:
+            adv = advisories.get(e.advisory_id)
+            if adv is not None:
+                open_info[e.advisory_id] = (adv, e, parse_version(e.version),
+                                            parse_ranges(adv["ranges"]))
+
+        pkg_advisories = by_pkg.get(pkg, [])
+        other_info = []
+        for aid in pkg_advisories:
+            if aid in open_info:
                 continue
-            if not open_exps:
+            adv = advisories.get(aid)
+            if adv is None:
                 continue
-            scanned = domain._current_packages(dep_id)
-            running = scanned.get(pkg)
-            if running is None:
+            rparsed = parse_ranges(adv["ranges"])
+            other_info.append((adv, rparsed))
+
+        best_v = None
+        best_net = None
+        for v in candidates:
+            v_t = parse_version(v)
+            net = 0
+            closes_any = False
+            for aid, (adv, e, e_t, rparsed) in open_info.items():
+                if inside_parsed(e_t, rparsed) and outside_parsed(v_t, rparsed):
+                    closes_any = True
+                    for k in range(H):
+                        net += _weight_fn(domain, crit, adv["severity"],
+                                          adv.get("exploited_day"), day + k, e.fix_by)
+
+            for adv, rparsed in other_info:
+                if not inside_parsed(running_t, rparsed) and inside_parsed(v_t, rparsed):
+                    severity = adv["severity"]
+                    future_fix_by = day + (7 if severity >= 90 else 30 if severity >= 70
+                                           else 90 if severity >= 40 else 180)
+                    likelihood = adv.get("likelihood", 0)
+                    exploited_day = adv.get("exploited_day")
+                    for k in range(H):
+                        exp_add = _weight_fn(domain, crit, severity, exploited_day,
+                                             day + k, future_fix_by)
+                        if exploited_day is None and likelihood > 0:
+                            exp_add += int((likelihood / 1000.0) * crit * severity * 10)
+                        net -= exp_add
+
+            if not closes_any:
                 continue
-            pkg_versions = releases.get(pkg, [])
-            candidates = [v for v in pkg_versions if version_older(running, v)]
-            if not candidates:
-                continue
+            if best_v is None or net > best_net or \
+                    (net == best_net and version_older(best_v, v)):
+                best_net = net
+                best_v = v
 
-            closing_candidates = []
-            for v in candidates:
-                closes_any = False
-                for e in open_exps:
-                    adv = advisories.get(e.advisory_id)
-                    if adv and inside(e.version, adv["ranges"]) and outside_all_ranges(v, adv["ranges"]):
-                        closes_any = True
-                        break
-                if closes_any:
-                    closing_candidates.append(v)
+        if best_v is not None:
+            scored.append((best_net, dep_id, pkg, best_v))
 
-            if not closing_candidates:
-                continue
+    scored.sort(key=lambda x: (-x[0], x[1], x[2], parse_version(x[3])))
 
-            best_v = None
-            best_net = None
-            if strategy == "newest":
-                for v in reversed(closing_candidates):
-                    net = _horizon_value(domain, dep_id, pkg, v, open_exps, closing_candidates, day, windows_at[dep_id])
-                    if best_net is None or net > best_net:
-                        best_net = net
-                        best_v = v
-            elif strategy == "oldest":
-                for v in closing_candidates:
-                    net = _horizon_value(domain, dep_id, pkg, v, open_exps, closing_candidates, day, windows_at[dep_id])
-                    if best_net is None or net > best_net:
-                        best_net = net
-                        best_v = v
-            else:
-                for v in closing_candidates:
-                    net = _horizon_value(domain, dep_id, pkg, v, open_exps, closing_candidates, day, windows_at[dep_id])
-                    if best_net is None or net > best_net:
-                        best_net = net
-                        best_v = v
+    result = []
+    done = set()
+    for net, dep_id, pkg, v in scored:
+        pair = (dep_id, pkg)
+        if pair in done:
+            continue
+        if len(result) >= slots:
+            break
+        result.append({"deployment_id": dep_id, "package": pkg, "version": v})
+        done.add(pair)
 
-            if best_v is not None and best_net is not None:
-                scored.append((best_net, dep_id, pkg, best_v))
+    if len(result) < slots:
+        ref = _reference_policy(domain, day, slots)
+        used = set((u["deployment_id"], u["package"]) for u in result)
+        for u in ref:
+            pair = (u["deployment_id"], u["package"])
+            if pair not in used and len(result) < slots:
+                result.append(u)
+                used.add(pair)
 
-        scored.sort(key=lambda x: (-x[0], x[1], x[2], parse_version(x[3])))
+    return result
 
-        for net, dep_id, pkg, v in scored:
-            pair = (dep_id, pkg)
-            if pair in done:
-                continue
-            if len(result) >= slots:
-                break
-            result.append({"deployment_id": dep_id, "package": pkg, "version": v})
-            done.add(pair)
 
-        if len(result) < slots:
-            ref = _reference_policy(domain, day, slots)
-            used_pairs = set((u["deployment_id"], u["package"]) for u in result)
-            for u in ref:
-                pair = (u["deployment_id"], u["package"])
-                if pair not in used_pairs and len(result) < slots:
-                    result.append(u)
-                    used_pairs.add(pair)
-
-        return result
-
-    plans = {}
-    for strategy in ("newest", "oldest", "max_net"):
-        plans[strategy] = best_upgrades_by_strategy(strategy)
-
-    best_key = "max_net"
-    return {"day": day, "slots": slots, "upgrades": plans[best_key]}
+def make_plan(domain, day, slots):
+    mode = os.environ.get("EXPOSURE_PLANNER", "optimized")
+    if mode == "reference":
+        upgrades = _reference_policy(domain, day, slots)
+    else:
+        upgrades = _optimized_plan(domain, day, slots)
+    return {"day": day, "slots": slots, "upgrades": upgrades}
