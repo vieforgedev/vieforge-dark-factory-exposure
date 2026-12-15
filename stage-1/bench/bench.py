@@ -170,7 +170,7 @@ def main():
     mean_score = round(sum(r[3] for r in rows) / len(rows), 1)
     slowest = max(r[4] for r in rows)
 
-    report = HERE.parent / "AUDIT_REPORT.md"
+    report = HERE / "BENCHMARK.md"
     lines = [
         "# Exposure Stage 1 — Benchmark",
         "",
