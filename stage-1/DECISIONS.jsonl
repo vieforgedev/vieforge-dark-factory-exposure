@@ -1,0 +1,5 @@
+{"cycle":1,"seat":"architect","decision":"SQLite WAL synchronous=FULL or fsync journal, single write lock","reason":"zero lost acked writes on SIGKILL, simple concurrency"}
+{"cycle":1,"seat":"architect","decision":"Idempotency keyed by caller identity not token, stored durably and exported","reason":"spec 12 survives rotation and restart"}
+{"cycle":1,"seat":"architect","decision":"Greedy net-value-per-slot planner with horizon to next window plus rule-4 fill","reason":"beat starting policy while obeying rules 3 and 4"}
+{"cycle":1,"seat":"architect","decision":"Modular layout versions/store/domain/planner/api/export","reason":"clean separation required"}
+{"cycle":1,"seat":"architect","decision":"Stdlib-only Python service","reason":"no runtime network, small image, fast start"}
