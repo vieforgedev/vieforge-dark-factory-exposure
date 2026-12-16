@@ -1,0 +1,40 @@
+# Exposure Stage 4 — PLAN
+
+Repo: D:\Hackathon_Strike_Lab\band-work\exposure-result ; stage dir: ...\stage-4 ; stage-1..3 READ-ONLY.
+Spec: external\starfield-buildathon-2026\challenges\exposure\spec\stage-{1..4}.md (stage-4 amends 1-3). Sim: test\world_4.py, test\held.py, test\stage_4\test_sample.py.
+
+## Layout
+stage-4/: app/ (copied from stage-3/app then modified), tests/ (copied + new), Dockerfile, RUN.md (exposure-stage-4), bench/run_bench.py, bench/BENCHMARK.md, PLAN.md, DECISIONS.jsonl, STATE.json. Do not copy AUDIT_REPORT.md or .git; never overwrite PLAN/DECISIONS/STATE (builder may only update STATE.json phase at handoff).
+
+## Core design: event-sourced moment model
+Keep an append-only log of accepted requests (each with seq, day, kind, payload, plus accepted_order). State is derived by replay in (day, seq) order. Keep a per-request `max_day` watermark in the log so `known` = replay of the prefix of log entries accepted before the first entry whose day > known (log order = acceptance order, find first index with day>known, take prefix).
+- Per deployment: list of scans sorted by (day, seq). Late scan (day >= max_day-14, day<max_day allowed for scans only; `day < max_day-14` -> 409 stale_time; all others day<max_day -> 409 stale_time) inserted in sorted position; rebuild ONLY that deployment's timeline. Runs between scan i and scan i+1 = scan i content. last_scan_day = max scan day.
+- Per advisory: timeline of versions (published, amendments, withdrawal) sorted by (day,seq); at moment m: ranges/severity of last amendment <= m; covers nothing before published_day or at/after withdrawal moment.
+- Exposure intervals per (deployment, advisory): sweep over merged moment points of that deployment's scans and that advisory's events; exposure runs from first moment rule 2 holds until it stops; opened_day = day of first moment. A no-op/identical scan (failed upgrade) must NOT split or reopen an interval. Re-exposure after a gap = new interval (follow stage-1..3 semantics for reopen/fixed).
+- Read at day D (as_of or highest accepted day) and optional known: exposure state at end of day D. Closed vs open: open = holds now (latest state); as_of shows historical state including late scans. With known K: use only prefix log. fix_by = opened_day + §9 days(severity of advisory on day read, considering only prefix amendments for known). overdue, weights (§11) computed from the day read.
+- Acceptances: stored (deployment, advisory, from=day, until). accepted_until = max until over acceptances with from<=readday<=until (prefix-limited under known), else null. accepted => overdue=false, weight 0, excluded from Rule 4 and from starting policy on plan day. Every exposure record ALWAYS has accepted_until key.
+- Advisory records ALWAYS carry amended_day (null|int) and withdrawn_day (null|int) in create/amend/withdraw/exploit/get/list/export. Record shows current ranges/severity.
+- Perf: cache derived timelines per deployment/advisory, invalidate only on touched deployment/advisory; as_of+known replays must be <1.0s at 300 deployments x 180 days (cache by (known) prefix index, or incremental prefix-reconstruct using the log with per-entry day index).
+
+## Endpoints (new/changed)
+1. POST /advisories/{id}/amendments (feed, Idempotency-Key): body strictly {day, ranges?, severity?}; at least one of ranges/severity else 422 validation_failed; unknown fields 422; ranges/severity validated as §7; precedence: auth -> validation(422) -> 404 unknown advisory -> 409 withdrawn -> stale_time (follow stage-3 ordering for existing endpoints; builder must mirror how stage-3 orders 404/422/409 and keep same). 200 {advisory}. Sets amended_day=day.
+2. POST /advisories/{id}/withdrawal (feed, Idempotency-Key): body strictly {day}; unknown 404; already withdrawn 409 withdrawn; 200 {advisory}; withdrawn_day=day; exposures stop at that moment.
+3. POST /advisories/{id}/exploited: optional since (int, not bool, 0<=since<=day else 422 validation_failed); since<published_day -> 409 before_publication; withdrawn -> 409 withdrawn; exploited_day = since or day. Keep prior already-exploited semantics from stage 1-3.
+4. POST /acceptances (team own, ops; Idempotency-Key): {deployment_id, advisory_id, until, day}, strict fields, ints not bool, until>=day else 422; unknown/other team's deployment -> 404 not_found (team cannot learn others' existence); no open exposure for advisory (incl. unknown advisory) -> 409 not_exposed; 201 {acceptance:{deployment_id,advisory_id,from:day,until}}. "Open" = holds at current state (day of request / now).
+5. Scans: late window 14. POST /scans response and last_scan_day per above.
+6. GET /exposures and GET /summary: `known` param with as_of: int, as_of<=known<=highest accepted day; else or known w/o as_of -> 422 validation_failed, checked AFTER as_of (and after limit/after on /exposures). Parse as strict integers.
+7. POST /_test/import: accept Stage-4 export and Stage-3 export. Detect by schema marker/missing fields. For stage-3: amended_day=null, withdrawn_day=null, no acceptances, replay idempotency responses verbatim; floor = highest day recorded -> scan day<floor 409 stale_time (no 14-day window grace relative to floor... scans below floor are rejected), known<floor 422. Stage-4 export must include log/acceptances/floor and roundtrip. Add regression test using real Stage-3 export fixture (generate from stage-3 app in a test or checked-in JSON).
+8. GET /_test/export (existing): include new fields. Dashboard stays offline (no external URLs).
+9. Preserve everything from stages 1-3: 4 ecosystems, yanks, freezes, requires/via, SIGKILL durability (fsync'd atomic persistence, replay-safe), 50 concurrent requests under one lock, auth/roles.
+
+## Acceptance criteria
+AC-1 amendment endpoint contract. AC-2 withdrawal contract. AC-3 amended_day/withdrawn_day on every advisory record. AC-4 exploited since validation/409s. AC-5 moment-based exposure model incl. dynamic fix_by on day read. AC-6 late scans window 14 and per-deployment rebuild, last_scan_day. AC-7 known+as_of semantics and validation order. AC-8 acceptances endpoint contract. AC-9 accepted_until/overdue/weight/Rule 4/starting policy. AC-10 failed upgrades keep intervals (no-op scan). AC-11 import of stage-3 and stage-4 exports, floor behaviour, idempotency verbatim. AC-12 stage 1-3 regression + durability + concurrency + offline dashboard. AC-13 plan optimizer beats starting policy on all world_4 profiles (standard, shared, staggered, interrupted; seeds 1..3), obeys Rules 3 & 4. AC-14 perf <1.0s at 300x180 for /plans, late-scan rebuild, as_of+known. AC-15 bench/run_bench.py + BENCHMARK.md honest.
+
+## Optimizer (POST /plans)
+Start from stage-3 planner. Changes: (a) drop exposures accepted on plan day from Rule 4 and policy; treat exposures whose acceptance expires within horizon as deferrable until expiry-1; (b) use dynamic severity-based fix_by and overdue cliff (5x), exploited (10x), freeze/window horizons, shared-slot (ecosystem,package,version) batching, atomic requires bundles; (c) interrupted profile: track planned-but-unchanged deployments (failed upgrades); deprioritise repeat-failure targets but still satisfy Rule 4 completeness; (d) keep greedy+ranking by weight-per-slot with deterministic tie-breaks; time <1.0s at max scale. Benchmark vs starting policy using world_4.py across 4 profiles x 3 seeds; report mean score, ratio, and runtime to bench/BENCHMARK.md.
+
+## Verification
+- venv: D:\Hackathon_Strike_Lab\external\starfield-buildathon-2026\.venv\Scripts\python.exe -m pytest stage-4\tests (and test\stage_4\test_sample.py against running service as that harness requires).
+- Bench: python stage-4\bench\run_bench.py
+- Isolated harness (one at a time): powershell -ExecutionPolicy Bypass -File D:\Hackathon_Strike_Lab\scripts\run_harness_isolated_vm.ps1 -Track exposure -RepoDir D:\Hackathon_Strike_Lab\band-work\exposure-result -Stage 4 ; log: D:\Hackathon_Strike_Lab\band-work\checks\<runId>\<runId>\stage-4.log. PASS: claims stage 4, stage 1..4: pass, HARNESS_EXIT_CODE=0, stage-1..3 untouched.
+- Git commit (only stage-4 files), then hand to auditor.

@@ -1,0 +1,5 @@
+{"cycle":1,"seat":"architect","decision":"Event-sourced acceptance log with replay by (day,seq)","reason":"Moment model, late scans and known prefix reads all fall out of replay"}
+{"cycle":1,"seat":"architect","decision":"Per-deployment/advisory timeline rebuild with caching","reason":"Late scans touch one deployment; keep reads <1.0s at 300x180"}
+{"cycle":1,"seat":"architect","decision":"known = prefix of log before first request with day>known","reason":"Matches spec wording exactly"}
+{"cycle":1,"seat":"architect","decision":"Single import path detecting stage-3 vs stage-4 documents","reason":"Stage-3 gets null amended/withdrawn, no acceptances, floor=max day"}
+{"cycle":1,"seat":"architect","decision":"Optimizer excludes accepted exposures and defers soon-to-expire acceptances","reason":"Weight 0 and Rule 4 exclusion on accepted days"}
