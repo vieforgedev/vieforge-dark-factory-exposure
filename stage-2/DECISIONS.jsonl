@@ -1,0 +1,6 @@
+{"cycle":1,"seat":"architect","decision":"Copy stage-1 app/tests/Dockerfile/RUN.md into stage-2 and extend","reason":"Preserve all stage-1 guarantees with minimal regression risk"}
+{"cycle":1,"seat":"architect","decision":"Versions compared via per-ecosystem sort keys; equality of keys is semantic equivalence","reason":"Spec requires same-version matching across spellings while keeping original text"}
+{"cycle":1,"seat":"architect","decision":"Package identity is (ecosystem, name) across all indexes and records","reason":"Same name in different ecosystems are separate packages"}
+{"cycle":1,"seat":"architect","decision":"Shared-slot greedy optimizer with freeze-aware horizon and free joins to already-selected batches","reason":"Maximize exposure score per slot while obeying rules 3/4"}
+{"cycle":1,"seat":"architect","decision":"Import accepts stage-1 marker exposure-stage-1-1 and replays stored idempotency bodies verbatim","reason":"Spec: responses completed before export repeated exactly"}
+{"cycle":1,"seat":"architect","decision":"Dashboard is a single inline HTML page with hide-on-error behaviour","reason":"Offline, no external hosts; summary/exposure elements hidden until ops token succeeds"}
