@@ -1,0 +1,5 @@
+{"cycle":1,"seat":"architect","decision":"Copy stage-2 app/tests/Dockerfile/RUN.md into stage-3 and extend","reason":"Preserves all Stage 1/2 behavior; stage-1/2 stay untouched"}
+{"cycle":1,"seat":"architect","decision":"Event-sourced per-day history for as_of reconstruction","reason":"Exact end-of-day state for exposures, summary, deployments"}
+{"cycle":1,"seat":"architect","decision":"Detect Stage-2 vs Stage-3 import by content and set min_as_of to imported max day","reason":"Spec: as_of floor after stage-2 import"}
+{"cycle":1,"seat":"architect","decision":"Atomic bundle optimizer with fleet-wide shared slot keys, zero-marginal-cost sweep and Rule 4 completeness pass","reason":"Maximize score under Rules 3 and 4 within 1s latency"}
+{"cycle":1,"seat":"architect","decision":"Benchmark all three world_3 profiles into bench/BENCHMARK.md","reason":"Evidence of beating starting policy"}
